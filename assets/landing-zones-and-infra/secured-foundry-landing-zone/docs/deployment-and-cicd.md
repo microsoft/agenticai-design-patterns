@@ -13,7 +13,7 @@ For the templates and their parameters, see [../infra/README.md](../infra/README
 |-----------|------|----------|---------|
 | Platform foundation | Rarely, through platform change control | Foundation UAMI | Network, DNS, Foundry account and project, tool-hosting foundation, role assignments |
 | Application release | Every agent or tool change | Release UAMI | MCP server revision, Toolbox version, agent version, evaluation |
-| Microsoft 365 handoff | Per approved release | None (offline) + M365 administrator | Package overlay, validation, admin distribution |
+| Microsoft 365 handoff | First release and listing changes | Release owner (signed-in user) + none (offline) + M365 administrator | Publish or package export, package overlay, validation, admin distribution |
 
 Keeping these apart means a failed release can't break the platform. It also
 means application teams never hold IAM or RAI policy authority, and package
@@ -30,6 +30,8 @@ flowchart LR
     GH2["GitHub env: release-<env>"] -- "OIDC" --> RU
     FU -- "RG Contributor + RBAC Administrator<br/>+ subscription deployment role" --> RG
     RU -- "RG Reader + project Foundry User" --> RG
+    RO["Release owner<br/>(named user)"] -- "project Foundry User<br/>(publish only)" --> RG
+    AB["Agent builders<br/>(Entra group, optional)"] -- "DEV project only:<br/>Foundry Project Manager" --> RG
 ```
 
 | Identity | Scope and roles | Can't |
@@ -37,6 +39,8 @@ flowchart LR
 | **Bootstrap operator** | A human with rights to create a resource group, two user-assigned managed identities, federated credentials and the initial role assignments | Used only once. It isn't stored in CI |
 | **Foundation UAMI** | Resource group **Contributor**, resource group **Role Based Access Control Administrator** (with a condition that limits which roles it can assign), and the custom [bootstrap subscription role](#the-bootstrap-subscription-role) for deployment orchestration | Change other resource groups, register providers, cancel or delete deployments, or assign subscription-wide roles |
 | **Release UAMI** | Resource group **Reader** + **Foundry User** (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) scoped to the **project** + `AcrPush` on the registry + **Contributor** on the one MCP container app it rolls | Create role assignments, change RAI policies, model deployments, networking or any other resource |
+| **Release owner** | A named person with **Foundry User** on the project, working from a client that can reach the private endpoint. Publishes the first release and listing changes. If the publish returns a permission error, escalate to **Foundry Project Manager** on that project | Be replaced by a pipeline identity. The Foundry publish and package download APIs need a delegated user token. Change RBAC, networking, model deployments or RAI policies |
+| **Agent builders** (optional) | An Entra group with **Foundry Project Manager** on the **DEV project** and **Reader** on the Foundry resource. Members create connections, Toolboxes, skills and agents in the portal without code. The role can also assign Foundry User and Foundry Agent Consumer on that project, so builders can share agents with testers. Treat membership as privileged | Deploy models, change networking, RAI policies or the Foundry resource, assign any other role, or touch TEST and PROD. Their work reaches PROD only through the release pipeline |
 | **M365 administrator** | Microsoft 365 admin center (integrated apps / agents) | Change Azure resources |
 
 Federated credentials use the subject
@@ -47,6 +51,45 @@ GitHub environment can get a token. Use separate environments, such as
 > Because the release identity can't assign roles, the platform team
 > pre-assigns everything a release needs: the MCP app identity's `AcrPull`
 > and Key Vault Secrets User, and the project identity's access to tools.
+
+### Connections are a control-plane write
+
+Toolboxes, skills and agent versions are data-plane objects, and **Foundry
+User** covers them. A project connection isn't. Creating or changing one
+needs `Microsoft.CognitiveServices/accounts/projects/connections/write`,
+which Foundry User doesn't include. The call fails with HTTP 403
+`AuthorizationFailed`. *Observed in preview:* a new role assignment took
+about five minutes to apply.
+
+Pick one of these for each environment:
+
+- **The platform team owns connections.** The foundation stage creates them,
+  and releases only reference them by name. This is the default for TEST and
+  PROD.
+- **The release UAMI gets a narrow custom role** at project scope, so Stage 4
+  can create and update connections without broader rights:
+
+  ```json
+  {
+    "Name": "Foundry Project Connection Operator (example)",
+    "IsCustom": true,
+    "Description": "Create, update and delete connections on one Foundry project.",
+    "Actions": [
+      "Microsoft.CognitiveServices/accounts/projects/read",
+      "Microsoft.CognitiveServices/accounts/projects/connections/read",
+      "Microsoft.CognitiveServices/accounts/projects/connections/write",
+      "Microsoft.CognitiveServices/accounts/projects/connections/delete"
+    ],
+    "NotActions": [],
+    "DataActions": [],
+    "NotDataActions": [],
+    "AssignableScopes": ["/subscriptions/<subscription-id>/resourceGroups/<rg>"]
+  }
+  ```
+
+- **Builders own DEV connections.** The agent builders group creates them in
+  the DEV project through its Foundry Project Manager role. Promote each one
+  to TEST and PROD through one of the two options above.
 
 ## The bootstrap subscription role
 
@@ -292,6 +335,8 @@ Run with the release UAMI from the private runner:
    Toolbox version that pins the tools, for example `crm-mcp___get_account`.
    The `<connection-name>___<tool-name>` namespace stops a renamed or added
    tool on the server from silently changing what the agent can call.
+   Creating the connection needs connection write rights. See
+   [Connections are a control-plane write](#connections-are-a-control-plane-write).
 
 **Exit check:** a Toolbox `tools/list` from the runner returns exactly the
 pinned tool names.
@@ -314,14 +359,29 @@ agent version, evaluation run ID and isolation evidence.
 
 ### Stage 6 — Microsoft 365 package export and administrator handoff
 
-1. **Export (operator, private runner).** Publish the agent version to
-   Microsoft 365 and export the service-generated package ZIP. Record an
-   export receipt with the agent version and SHA-256.
-2. **Package (offline, no Azure identity).** See
+1. **Prepare (release UAMI, private runner).** Enable the Microsoft 365 route
+   and authorization schemes on the agent endpoint, and pin it to the
+   promoted agent version. See steps 0–2 of the
+   [REST sequence](oauth-passthrough-and-m365-publishing.md#rest-sequence-for-a-private-project).
+2. **Publish or export (release owner, signed in).** Only needed for the
+   first release and for listing changes. The Foundry publish and package
+   download APIs need a delegated user token, so this step can't run in CI
+   (see [who publishes](oauth-passthrough-and-m365-publishing.md#who-publishes-a-named-user-not-the-pipeline)).
+   From a client that can reach the private endpoint, the release owner
+   publishes or downloads the service-generated package ZIP, then records an
+   export receipt with who ran it, the agent version, the `appVersion` and
+   the SHA-256. If you package a customer-managed bot from
+   `manifest.template.json` instead, the pipeline builds the ZIP and this
+   step has no person in it.
+3. **Package (offline, no Azure identity).** See
    [The package job](#the-offline-package-job).
-3. **Admin handoff.** The administrator uploads the package and distributes
+4. **Admin handoff.** The administrator uploads the package and distributes
    it to an isolated UAT or pilot audience, then confirms the app shows up in
    **both** Teams and Microsoft 365 Copilot.
+
+A release that only changes agent behavior (instructions, skills, tools,
+Toolbox version or model) skips steps 2–4. The pipeline re-pins the endpoint
+to the new version, and the app that's already distributed serves it.
 
 **Exit check:** the administrator confirms distribution and a pilot user gets
 a correct, scoped answer in both clients.
@@ -380,13 +440,16 @@ consuming repository.
 | [`agent-release-and-package.yml`](../infra/pipelines/agent-release-and-package.yml) | `build` | `foundry-private-operator`, `dev` | `release-dev` | Release UAMI | Stage 4 step 1, Stage 5 step 1 | The image is pushed by digest and a `dev` agent version pins that digest |
 | | `evaluate` | `foundry-private-operator`, `test` | `release-test` | Release UAMI | Stage 5 gate | Foundry evaluations, security smoke `S1`–`S8` and OBO row-level isolation all pass |
 | | `staging` | `foundry-private-operator`, `staging` | `release-staging` | Release UAMI | Stage 5 canary, Stage 6 package | Canary answers correctly. `app-staging.zip` passes `atk validate` and has a SHA-256 |
-| | `prod` | `foundry-private-operator`, `prod` | `release-prod` (required reviewers) | Release UAMI | Stage 5 promotion, Stage 6 export | Bot wiring has no drift, `S1`–`S3` pass, `app-prod.zip` is retained. The rollback hook runs on failure |
+| | `prod` | `foundry-private-operator`, `prod` | `release-prod` (required reviewers) | Release UAMI | Stage 5 promotion, Stage 6 package (customer-managed bot) | Bot wiring has no drift, `S1`–`S3` pass, `app-prod.zip` is retained. The rollback hook runs on failure |
 
-Two stages stay with people on purpose:
+Three steps stay with people on purpose:
 
 - **Stage 1** (bootstrap and UAMIs) and the first deployment of
   `private-operator.bicep` run once, by the bootstrap operator. A pipeline
   can't create the identity it signs in with, or the runner it runs on.
+- **Stage 6 publish or export** with Foundry direct publish is run by the
+  release owner, because the API rejects app-only tokens. The pipeline
+  prepares and pins the endpoint, but never publishes.
 - **Stage 6 administrator handoff** happens in the Microsoft 365 admin center.
   The pipeline produces the package and its digest. It never distributes the
   app.

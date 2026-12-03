@@ -32,32 +32,44 @@ flowchart TB
     subgraph M365["Microsoft 365 administration"]
         PKG["Approved package distribution"]
     end
+    subgraph Builders["Agent builders (optional, business team)"]
+        BLD["Prompt agents, skills,<br/>Toolboxes and connections<br/>in a DEV project, no code"]
+    end
     Team -- "release UAMI:<br/>RG Reader + project Foundry User" --> FDY
     Team -- "image + revision" --> FND
+    Builders -- "DEV project only:<br/>Foundry Project Manager" --> FDY
     FDY --> PKG
 ```
 
-| Concern | Platform team | Application team | Microsoft 365 admin |
-|---------|---------------|------------------|---------------------|
-| Network, DNS, private endpoints | Owns | Consumes | — |
-| Foundry account, model deployments, quota | Owns | Requests | — |
-| RAI policies and guardrails | Owns and assigns | Proposes changes | — |
-| Role assignments | Owns | — | — |
-| Toolbox and project connections | Registers and approves | Defines the tool contract | — |
-| Agent definitions, prompts, versions | Reviews the release gate | Owns | — |
-| MCP server code and business authorization | Sets the hosting baseline | Owns | — |
-| Evaluation datasets and thresholds | Sets the minimum bar | Owns the dataset | — |
-| Microsoft 365 package distribution and audience | — | Builds the package | Owns |
+| Concern | Platform team | Application team | Agent builders (optional, DEV) | Microsoft 365 admin |
+|---------|---------------|------------------|--------------------------------|---------------------|
+| Network, DNS, private endpoints | Owns | Consumes | — | — |
+| Foundry account, model deployments, quota | Owns | Requests | Requests | — |
+| RAI policies and guardrails | Owns and assigns | Proposes changes | — | — |
+| Role assignments | Owns | — | Shares DEV agents (Foundry User and Foundry Agent Consumer only) | — |
+| Toolbox and project connections | Registers and approves | Defines the tool contract | Creates in DEV | — |
+| Agent definitions, prompts, versions | Reviews the release gate | Owns | Creates in DEV, including skills | — |
+| MCP server code and business authorization | Sets the hosting baseline | Owns | — | — |
+| Evaluation datasets and thresholds | Sets the minimum bar | Owns the dataset | Contributes test questions | — |
+| Microsoft 365 package distribution and audience | — | Builds the package | Shares a DEV agent by link | Owns |
 
 Shared building blocks are the network, the tool-hosting foundation, the
 Toolbox, model deployments and the release pipeline. Each team brings its own
 agent, tools and evaluation data, and all of them pass through the same gates.
 
+Agent builders are business users, such as revenue operations analysts, who
+compose Prompt agents from approved connections, Toolboxes and skills in the
+Foundry portal. They work only in a DEV project. What they build reaches TEST
+and PROD as a definition that the release pipeline promotes. See
+[least-privilege identities](deployment-and-cicd.md#least-privilege-identities)
+and [ADR 0002](decisions/0002-named-user-publish-and-builder-self-service.md).
+
 ## Request and tool connectivity paths
 
-Two routes are supported. Both end at a private MCP server that validates the
-calling principal on the server. The client and Foundry are not trusted to
-have authorized the request.
+Two routes end at a private MCP server that your team runs, and that server
+validates the calling principal. The client and Foundry are not trusted to
+have authorized the request. A third route uses an MCP endpoint that the data
+platform runs, and the data platform enforces the user's grants.
 
 ```mermaid
 sequenceDiagram
@@ -91,6 +103,49 @@ sequenceDiagram
     end
 ```
 
+### Route C: managed MCP endpoints on the data platform
+
+Some data platforms expose their own MCP endpoints, for example Azure
+Databricks managed MCP servers for Genie spaces, Unity Catalog functions and
+Databricks SQL. A Prompt agent, including one built on the Copilot harness by
+an agent builder, reaches them through a Toolbox with no custom MCP server.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as User (Foundry, Teams, Copilot)
+    participant PA as Prompt Agent
+    participant TB as Foundry Toolbox
+    participant DP as Data platform MCP endpoint
+    participant DW as Governed tables
+
+    U->>PA: Request
+    PA->>TB: Tool call (user Entra token, audience https://ai.azure.com)
+    TB->>DP: Foundry-managed OAuth, as the signed-in user
+    DP->>DP: Apply the user's grants, row filters and column masks
+    DP->>DW: Query as the user
+    DP-->>PA: Result + audit with the user's identity
+```
+
+How Route C maps to the validation contract:
+
+- **The data platform is the policy enforcement point.** Per-user grants,
+  row filters and column masks on the platform take the place of the
+  server-side business scope mapping. Grant them to Entra groups.
+- **No secret.** The Toolbox connection uses Foundry-managed OAuth, so the
+  team stores no client secret or personal access token.
+- **Evidence comes from the platform's audit log**, for example the Unity
+  Catalog audit system table. Use it for the two-user isolation test.
+- **Every user needs access to every source in the Toolbox**, or the whole
+  Toolbox fails to load. See
+  [Toolbox enumeration needs every source](oauth-passthrough-and-m365-publishing.md#toolbox-enumeration-needs-every-source).
+- **The network path is a platform decision.** Confirm how the Toolbox
+  reaches the data platform endpoint in your project's network mode, and
+  record it in the platform change request.
+
+Use Route A or B when you need business logic, writes or authorization rules
+that the data platform can't express.
+
 ### Authentication choices for a tool connection
 
 | Method | Identity seen by the MCP server | Use when |
@@ -99,6 +154,7 @@ sequenceDiagram
 | Project managed identity | The Foundry project | Every caller is allowed the same data |
 | Agent identity | The specific agent | Authorization is per agent, not per user |
 | OAuth identity passthrough | The signed-in user | Row-level or user-scoped authorization is required |
+| Foundry-managed OAuth (connector) | The signed-in user, at the data platform | The data platform runs the MCP endpoint and enforces per-user grants (Route C) |
 
 For OAuth passthrough setup, see
 [oauth-passthrough-and-m365-publishing.md](oauth-passthrough-and-m365-publishing.md).
@@ -425,6 +481,10 @@ flowchart LR
 
 The exception needs its own record: an owner, approval, the endpoint
 authorization mode (`BotServiceRbac` by default), and a review date.
+
+The publish that turns on this ingress needs a named, signed-in release owner
+(the API rejects app-only tokens). Record that person with the exception. See
+[who publishes](oauth-passthrough-and-m365-publishing.md#who-publishes-a-named-user-not-the-pipeline).
 
 ## Cross-environment isolation
 

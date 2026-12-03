@@ -9,7 +9,7 @@ summary: >-
   Hosted Agents that call private MCP tools.
 kind: solution-accelerator
 maturity: preview
-version: 0.1.0
+version: 0.2.0
 tags:
   - landing-zone
   - microsoft-foundry
@@ -24,6 +24,8 @@ tags:
   - oauth-passthrough
   - hosted-agents
   - microsoft-365
+  - toolbox
+  - rbac
 azure_services:
   - Microsoft Foundry
   - Azure Container Apps
@@ -36,7 +38,7 @@ azure_services:
   - Azure Bot Service
 owners:
   - "@james-tn"
-last_reviewed: "2026-10-20"
+last_reviewed: "2026-12-03"
 related:
   - agent-production-readiness
   - agent-security-and-governance

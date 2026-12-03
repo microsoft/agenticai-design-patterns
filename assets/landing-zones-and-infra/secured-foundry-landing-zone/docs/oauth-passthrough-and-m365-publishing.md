@@ -4,7 +4,11 @@ This guide connects a Foundry agent to an Entra-protected MCP server so that
 the server sees the **signed-in user**, not a shared identity. The flow goes
 from Foundry, Teams or Microsoft 365 Copilot through the Toolbox to the MCP
 server. It also covers consent readiness for pilots, two-user isolation
-testing, and how to configure MCP App widget rendering in Microsoft 365.
+testing, who can publish to Microsoft 365 and how, and how to configure MCP
+App widget rendering in Microsoft 365.
+
+Items marked *observed in preview* come from field deployments. Verify them
+against the current documentation before you rely on them.
 
 ```mermaid
 sequenceDiagram
@@ -83,6 +87,27 @@ Users need a role on the Foundry project to invoke the agent, for example
 Assign it to an Entra **group** such as `grp-contoso-revops-pilot`, not to
 individuals, so pilots can be added and removed without changing RBAC.
 
+Scope the assignment to the project, or to one agent, rather than to the
+Foundry resource. *Observed in preview:* the Azure portal's role assignment
+blade might offer Foundry Agent Consumer only at the resource scope. Use the
+CLI for a project or agent scope:
+
+```bash
+az role assignment create \
+  --assignee-object-id <pilot-group-object-id> \
+  --assignee-principal-type Group \
+  --role "Foundry Agent Consumer" \
+  --scope "/subscriptions/<subscription-id>/resourceGroups/<rg>/providers/Microsoft.CognitiveServices/accounts/<account>/projects/<project>"
+```
+
+For a single agent, append `/agents/<agent-name>` to the scope. Under
+`BotServiceRbac`, a Teams user who lacks this role sees the Foundry sign-in
+prompt and then gets no answer.
+
+This role only decides who can call the agent. Each user still needs their
+own access to every system that the agent's Toolbox reaches (see
+[Toolbox enumeration needs every source](#toolbox-enumeration-needs-every-source)).
+
 ### 6. Do the consent round trip
 
 - Generate consent links per user. Each link is **single use**, so a link
@@ -108,20 +133,33 @@ A successful chat answer doesn't prove passthrough. Verify on the server:
 |--------|----------------------------|
 | Foundry agent playground | Supported |
 | Your own custom client (web app or Hosted Agent front end) | Supported if the client shows the consent link to the user |
-| Microsoft 365 / Teams declarative package | Not established. Pre-consent pilot users before the demo |
+| Teams or Microsoft 365 Copilot, agent published from Foundry (route A below) | *Observed in preview:* the first tool call that needs the user's token shows a sign-in card. The user consents in the browser, comes back to the chat and selects **Resume**. The link expires after about 10 minutes. If nothing happens, start a new chat |
+| Teams or Microsoft 365 Copilot, your own bot with Bot Service SSO (route B below) | Your agent code handles it through the token exchange. See [Bot Service OAuth connection step by step](#bot-service-oauth-connection-step-by-step) |
+
+The Teams sign-in card redirects through a Foundry domain. Users' networks
+must allow outbound HTTPS to `*.azureml.ms`, or consent never completes.
+Pre-consent presenter accounts before a demo anyway, so the first answer
+isn't a sign-in card.
 
 ## Presenter and pilot readiness
 
 Before a demo or pilot session:
 
-- [ ] Each presenter and pilot account is in the project role group.
+- [ ] Each presenter and pilot account is in the project role group, and the
+      role is assigned at project or agent scope.
 - [ ] Each account has finished consent in the playground or a custom client
       within the refresh-token lifetime.
 - [ ] Each account has a business-scope mapping, and one deliberately
       unmapped account exists for the negative test.
+- [ ] Each account can reach **every** source in the agent's Toolbox, not
+      only the one the demo uses.
 - [ ] The client credential won't expire during the pilot.
 - [ ] The MCP server audit log is open and filtered to the tool.
 - [ ] Fresh consent links are ready to send, and none have been used.
+- [ ] Tests run as a normal, non-administrator account in its own browser
+      profile. Before any CLI test, `az account show` shows that account.
+- [ ] A newly published agent was published at least an hour ahead. The
+      agent store refreshes its cache on about a one-hour cycle.
 
 ## Two-user isolation test
 
@@ -134,6 +172,36 @@ Before a demo or pilot session:
 Run the test in each client the pilot uses. Passing in the playground doesn't
 prove Teams or Microsoft 365 Copilot.
 
+Two accounts on one workstation are the most common cause of false results.
+A browser session or an `az login` cache for the wrong account makes a
+correctly scoped user look over-privileged, or a missing grant look fixed.
+Use a separate browser profile per test account, and check
+`az account show` before each CLI check.
+
+## Toolbox enumeration needs every source
+
+*Observed in preview.* When a conversation starts, the agent lists the tools
+of every source in its Toolbox (`tools/list`) as the calling user. If the
+user can't reach **any one** of those sources, the whole Toolbox fails to
+load and the agent answers nothing:
+
+```text
+The agent's tools could not be initialized ... tools/list failed for 1 tool
+source(s) ... HTTP_424 ... "CustomerManagedDownstreamError" ...
+"innerStatusCode":403
+```
+
+The inner 403 comes from the downstream system, not from Foundry. Fix it in
+one of two ways:
+
+- Grant every user of the agent access to every source in its Toolbox.
+- Split the tools into one Toolbox per audience, so a user only enumerates
+  the sources they're entitled to. See
+  [Enterprise Agent Security and Tool Governance](../../../security-and-governance/agent-security-and-governance/README.md).
+
+Test with an account that has only the pilot's grants. An administrator
+account hides this failure.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
@@ -144,16 +212,119 @@ prove Teams or Microsoft 365 Copilot.
 | Works for one user only | The other user lacks the project role or hasn't consented | Add them to the role group and finish consent |
 | Stops working after days | `offline_access` is missing, or the client credential expired or was replaced | Add the scope, rotate by appending a credential |
 | HTTP 401 from the MCP server | Wrong audience or missing `access_as_user` scope | Check the connection scopes and the server's audience setting |
+| Teams shows the Foundry sign-in prompt, then never answers | Under `BotServiceRbac`, the user has no agent-calling role at project or agent scope | Assign the role (step 5), then start a new chat |
+| `The agent's tools could not be initialized`, `HTTP_424`, `CustomerManagedDownstreamError`, inner 403 | The user can't reach one of the Toolbox's sources | See [Toolbox enumeration needs every source](#toolbox-enumeration-needs-every-source) |
+| The user consented in the browser, but the chat doesn't continue | **Resume** wasn't selected, the link expired, or `*.azureml.ms` is blocked | Select **Resume**. Otherwise allow the domain and start a new chat. To reset a stuck conversation, send `/foundry_new_preview` |
+| A result differs between two test accounts on one machine | The browser or the CLI is signed in as a different account | Use one browser profile per account, and check `az account show` |
+| Publish or package download returns 403 "requires a user token" | The call used an app-only token (pipeline, managed identity) | Publish as a named user. See [Who publishes](#who-publishes-a-named-user-not-the-pipeline) |
+| Creating a project connection returns 403 `AuthorizationFailed` | Foundry User doesn't include `connections/write` | See [builder and release roles](deployment-and-cicd.md#least-privilege-identities). Role changes can take about five minutes to apply |
 
 ## Publishing to Microsoft 365
 
-1. Publish the agent version from the private project. The project keeps
-   `publicNetworkAccess: 'Disabled'`. Only Azure Bot Service's Activity-only
-   ingress is enabled (see [architecture](architecture.md#microsoft-365-ingress-exception)).
-2. Keep the endpoint authorization at `BotServiceRbac` for pilots, so only
-   members of the project role group can invoke the agent.
-3. Export the package and hand it off as described in
-   [deployment-and-cicd.md](deployment-and-cicd.md#stage-6--microsoft-365-package-export-and-administrator-handoff).
+The landing zone publishes from the private project. `publicNetworkAccess`
+stays `Disabled`, and only the Activity-only ingress is enabled (see
+[architecture](architecture.md#microsoft-365-ingress-exception)). Keep the
+endpoint authorization at `BotServiceRbac` for pilots, so only members of the
+project role group can invoke the agent.
+
+There are two ways to get the agent into Teams and Microsoft 365 Copilot:
+
+| Path | Who registers the bot | Who builds the package | Can a pipeline do it? |
+|------|-----------------------|------------------------|-----------------------|
+| **Foundry direct publish** (route A below) | Foundry, through `performBotRegistration` | Foundry's publish or package download API | Only up to the publish call. The publish itself needs a signed-in user |
+| **Customer-managed Bot** (route A or B, with [`managed-m365-bot.bicep`](../infra/managed-m365-bot.bicep)) | The platform team, as infrastructure | The release pipeline, from `manifest.template.json` | Yes. The [reference workflow](../infra/pipelines/agent-release-and-package.yml) does this |
+
+Either way, the package goes through the offline overlay and administrator
+handoff in
+[deployment-and-cicd.md](deployment-and-cicd.md#stage-6--microsoft-365-package-export-and-administrator-handoff).
+
+### Who publishes: a named user, not the pipeline
+
+*Observed in preview.* The Foundry publish API runs responsible AI validation
+that needs a **delegated user token**. A service principal, a workload
+identity (OIDC) or a managed identity can do everything around the publish,
+but not the publish itself:
+
+| Operation | App-only token (pipeline) | Signed-in user |
+|-----------|---------------------------|----------------|
+| Create agent versions and Toolbox versions | Yes | Yes |
+| Read the agent and PATCH `agent_endpoint` (protocols, authorization schemes, version pinning) | Yes | Yes |
+| `POST .../agents/<agent>/microsoft365/publish` | No. HTTP 403: "Responsible AI validation requires a user token. App-only tokens are not supported for this operation." | Yes |
+| `POST .../agents/<agent>/microsoft365/zip` (package download) | No. HTTP 403: the service declines to validate the package for an application-only caller | Yes |
+
+The cause is the token type, not a missing role. More roles on the pipeline
+identity don't fix it. Don't work around it with a device code sign-in inside
+a pipeline.
+
+Split the work:
+
+- **Pipeline (release UAMI):** creates the agent version, runs the evaluation
+  gate, prepares the endpoint and pins it to the promoted version. It never
+  publishes.
+- **Release owner (a named person):** publishes the first release, and
+  republishes when the listing changes. Record who published, when, the
+  agent version and the `appVersion`. Prerequisites:
+  - **Foundry User** on the project. The publish article lists Foundry User,
+    while the RBAC role table marks only Foundry Project Manager and higher
+    as able to publish. Start with Foundry User and escalate to Project
+    Manager if the publish returns a permission error.
+  - A client that can reach the project's private endpoint, such as a
+    workstation on the corporate VPN or a jump host. The operator runner
+    has no standing roles and is the wrong place to sign in as a person.
+
+Most releases don't need the release owner:
+
+| Change | Republish? |
+|--------|------------|
+| Instructions, skills, tools, Toolbox version or model | No. Create a new agent version. An endpoint set to **Always use latest** serves it immediately. A pinned endpoint serves it after the pipeline re-pins |
+| Display name, descriptions, icon, developer or legal URLs | Yes, with a higher `appVersion`. For tenant scope, the change shows as a pending update for the administrator |
+| Publish scope | Don't change the scope of a published agent. Publishing replaces the Bot Service authorization scheme to match the new scope. Use separate agents, for example DEV and PROD |
+
+### Publish scope
+
+| | `Shared` (portal: **Just you**) | `Tenant` (portal: **People in your organization**) |
+|---|---|---|
+| Authorization scheme that publish sets | `BotServiceRbac` | `BotServiceTenant` |
+| Who can call the agent | Users with an agent-calling role on the project or agent (step 5) | Any signed-in user in the tenant that the administrator's app policy allows |
+| Administrator approval | None. Share the agent link with the pilot group | Required in the Microsoft 365 admin center. The administrator assigns users or groups and applies a policy template |
+| Fits | DEV, builders and pilots | Broad production, after the security review that [`BotServiceTenant`](deployment-and-cicd.md#authorization-botservicerbac-vs-botservicetenant) requires |
+
+A common split is a DEV agent published as `Shared` with **Always use
+latest**, and a separate PROD agent with a pinned version that reaches its
+audience through the Stage 6 handoff.
+
+### REST sequence for a private project
+
+The Foundry portal's **Publish** button doesn't support projects that disable
+public network access. Use the REST API from a private-capable client. Every
+call uses a token for the `https://ai.azure.com` audience. Agents that use
+preview features, such as skills or the Copilot harness, might also need the
+`Foundry-Features` header that those features document.
+
+```bash
+EP="https://<account>.services.ai.azure.com/api/projects/<project>"
+TOKEN=$(az account get-access-token --resource https://ai.azure.com \
+  --query accessToken -o tsv)
+```
+
+| Step | Call | Who | Notes |
+|------|------|-----|-------|
+| 0 | `GET $EP/agents/<agent>?api-version=v1` | Pipeline or release owner | Save `agent_endpoint`. The next PATCH **replaces** `protocol_configuration` and `authorization_schemes`, so carry every existing protocol and scheme forward |
+| 1 | `PATCH $EP/agents/<agent>?api-version=v1` with `Content-Type: application/merge-patch+json` | Pipeline or release owner | Set `protocol_configuration.activity.enable_m365_public_endpoint: true`, and keep `AzureRbac` plus `BotServiceRbac` (or `BotServiceTenant`) in `authorization_schemes`. Only needed when public network access is disabled |
+| 2 | Same PATCH with `version_selector.version_selection_rules: [{ "type": "FixedRatio", "agent_version": "<n>", "traffic_percentage": 100 }]` | Pipeline | Pins production to the promoted version. Leave DEV on **Always use latest** |
+| 3 | `POST $EP/agents/<agent>/microsoft365/publish?api-version=v1` | **Release owner only** | Body: `agentDisplayName`, `performBotRegistration: true`, `publishScope`, `publishAsAutopilot: false`, `appVersion`, descriptions, developer, privacy and terms URLs. Returns the `titleId` |
+
+Points that cost time in the field:
+
+- **Package download isn't a dry run.** `POST .../microsoft365/zip` takes the
+  same body as publish and doesn't submit anything to the catalog, but
+  preparing the package can also enable the Activity protocol and a Bot
+  Service scheme on the endpoint.
+- **`appVersion`** has to be new each time. Reusing one returns
+  `version already exists`. *Observed in preview:* versions that start with
+  `0` were rejected, so start at `1.0.0`.
+- **The listing isn't instant.** The agent store refreshes on about a
+  one-hour cycle. Tenant scope also waits for the administrator.
 
 ## Bot Service OAuth connection step by step
 
@@ -163,7 +334,7 @@ Whether you need one depends on who handles the Teams activity.
 
 | Route | Who handles the activity | Where the MCP user token comes from | Bot Service OAuth connection |
 |-------|--------------------------|-------------------------------------|------------------------------|
-| A. Foundry-managed (default) | The Foundry Activity Protocol endpoint of the published agent application. `msaAppId` is the published agent identity | The Toolbox OAuth identity passthrough connection ([seven steps](#the-seven-configuration-steps)) | Not needed. Pre-consent pilot users |
+| A. Foundry-managed (default) | The Foundry Activity Protocol endpoint of the published agent application. `msaAppId` is the published agent identity | The Toolbox OAuth identity passthrough connection ([seven steps](#the-seven-configuration-steps)) | Not needed. Teams shows the Foundry sign-in card on first use ([client consent support](#client-consent-support)). Pre-consent presenters |
 | B. Bot Service single sign-on (SSO) | Your hosted agent code (for example built on the Microsoft 365 Agents SDK) handles the `signin/tokenExchange` invoke | The Bot Framework token service exchanges the Teams SSO token on behalf of the user | Required. Configure it as described below |
 
 Choose route B only when both of these are true:
