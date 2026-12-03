@@ -115,6 +115,11 @@ validates the principal on the server:
 1. Prompt Agent → Foundry-managed MCP connection → private MCP server.
 2. Hosted Agent → versioned Foundry Toolbox → private MCP server.
 
+A third route needs no custom MCP server: a Prompt Agent, including one that
+a business user builds on the Copilot harness, calls a data platform's own
+managed MCP endpoints through a Toolbox, and the data platform enforces each
+user's grants.
+
 See [docs/architecture.md](docs/architecture.md) for ownership boundaries,
 request paths, network and DNS topology, and the Bicep lifecycle split.
 
@@ -127,11 +132,12 @@ of the landing zone. Paths are relative to this folder.
 
 | Topic | Document | Read it when |
 |-------|----------|--------------|
-| Ownership, request paths, subnet sizing, four-phase dependency order, environment isolation | [docs/architecture.md](docs/architecture.md) | You are designing or reviewing the landing zone |
-| Bootstrap role, identities, self-hosted runner, six-stage runbook, pipelines, rollback | [docs/deployment-and-cicd.md](docs/deployment-and-cicd.md) | You are standing up an environment or a release process |
-| OAuth identity passthrough, Bot Service OAuth connection, `webApplicationInfo`, end-to-end token flow, Microsoft 365 handoff | [docs/oauth-passthrough-and-m365-publishing.md](docs/oauth-passthrough-and-m365-publishing.md) | You are wiring per-user access or publishing to Teams |
+| Ownership, request paths (including data platform managed MCP), agent builders, subnet sizing, four-phase dependency order, environment isolation | [docs/architecture.md](docs/architecture.md) | You are designing or reviewing the landing zone |
+| Bootstrap role, identities (including release owner and agent builders), connection rights, self-hosted runner, six-stage runbook, pipelines, rollback | [docs/deployment-and-cicd.md](docs/deployment-and-cicd.md) | You are standing up an environment or a release process |
+| OAuth identity passthrough, Toolbox enumeration, Bot Service OAuth connection, `webApplicationInfo`, end-to-end token flow, who publishes, publish scope, REST publish from a private project | [docs/oauth-passthrough-and-m365-publishing.md](docs/oauth-passthrough-and-m365-publishing.md) | You are wiring per-user access or publishing to Teams |
 | Private DNS zones and `groupIds`, split-horizon checks, capability host failures, MCP and Bot reachability | [docs/network-and-dns-troubleshooting.md](docs/network-and-dns-troubleshooting.md) | Something does not resolve, connect or provision |
 | Why two stages, and what was rejected | [docs/decisions/0001-two-stage-private-foundry-landing-zone.md](docs/decisions/0001-two-stage-private-foundry-landing-zone.md) | You need the decision record |
+| Why a named user publishes, and how builders self-serve in DEV | [docs/decisions/0002-named-user-publish-and-builder-self-service.md](docs/decisions/0002-named-user-publish-and-builder-self-service.md) | You are deciding who publishes or who builds agents |
 | Template catalogue, dependency graph, step-by-step CLI | [infra/README.md](infra/README.md) | You are about to deploy |
 
 ### Infrastructure as code
@@ -170,9 +176,13 @@ of the landing zone. Paths are relative to this folder.
 | Operator network | Separate peered VNet with explicit DNS zone links | The foundation template owns its full subnet array, and both app subnets are delegated | Extra peering and zone links to maintain |
 | Identities | Bootstrap, foundation and release UAMIs. Release has RG Reader + project `Foundry User` only | App teams cannot change IAM, network or RAI policy | Platform team stays in the loop for those changes |
 | Microsoft 365 publishing | Activity-only Bot Service ingress with `BotServiceRbac` | Keeps the project private and invocation authorized | A documented, reviewed exception |
+| Publish identity | A named release owner publishes. The pipeline prepares the endpoint and pins the version | The Foundry publish API needs a delegated user token | One human step, for the first release and listing changes only |
+| Agent builders | Optional group with Foundry Project Manager on the DEV project only | Business teams build agents, skills, Toolboxes and connections without code or platform tickets | Membership is privileged. Connections are recreated in TEST and PROD |
+| Toolbox scope | One Toolbox per audience | Tool enumeration fails as a unit when a user can't reach one source | More Toolbox versions to promote |
 
 The full rationale is in
-[ADR 0001](docs/decisions/0001-two-stage-private-foundry-landing-zone.md).
+[ADR 0001](docs/decisions/0001-two-stage-private-foundry-landing-zone.md) and
+[ADR 0002](docs/decisions/0002-named-user-publish-and-builder-self-service.md).
 
 ## Getting started
 
@@ -222,7 +232,9 @@ enabled, keeps the vault name reserved for the retention period.
   secrets are stored in pipelines, except the OAuth connection client secret,
   which Foundry stores.
 - **Least privilege.** The release identity can deploy agent versions but
-  cannot grant roles, change networking or modify RAI policies.
+  cannot grant roles, change networking or modify RAI policies. Agent
+  builders get Foundry Project Manager on a DEV project only, and their work
+  reaches production through the release pipeline.
 - **Server-side authorization.** Every MCP server validates issuer, audience
   and scope, maps the principal to a business scope and logs the principal's
   object id. A missing mapping returns no data, not someone else's data.
@@ -234,13 +246,17 @@ enabled, keeps the vault name reserved for the retention period.
   pilots.
 - **Microsoft 365.** Distribution is not authorization. Under `BotServiceRbac`,
   users also need Foundry project access. Do not widen to `BotServiceTenant`
-  without explicit approval.
+  without explicit approval. A named release owner publishes, and the
+  pipeline never does.
 
 ## Limitations
 
-- Foundry Hosted Agents, Toolbox, OAuth identity passthrough, agent network
-  injection and private-project publishing to Microsoft 365 are in preview, and
-  regional support varies.
+- Foundry Hosted Agents, Toolbox, OAuth identity passthrough, the Copilot
+  harness, agent skills, agent network injection and private-project
+  publishing to Microsoft 365 are in preview, and regional support varies.
+- The Foundry Microsoft 365 publish and package download APIs need a
+  delegated user token. A pipeline can prepare and pin the agent endpoint,
+  but a person publishes.
 - The templates do not include a hub firewall, a Bastion host, runner
   registration, or OIDC bootstrap automation. `private-operator.bicep`
   creates the runner VM; registering it is a manual, token-based step.
@@ -259,6 +275,7 @@ enabled, keeps the vault name reserved for the retention period.
 - [Deployment runbook and CI/CD](docs/deployment-and-cicd.md)
 - [OAuth passthrough and Microsoft 365 publishing](docs/oauth-passthrough-and-m365-publishing.md)
 - [ADR 0001: Two-stage private Foundry landing zone](docs/decisions/0001-two-stage-private-foundry-landing-zone.md)
+- [ADR 0002: Named-user publish, pipeline pinning and builder self-service](docs/decisions/0002-named-user-publish-and-builder-self-service.md)
 - [Infrastructure templates](infra/README.md)
 - [Foundry agent networking deep dive](https://learn.microsoft.com/azure/foundry/agents/concepts/agents-networking-deep-dive)
 - [Foundry Toolbox](https://learn.microsoft.com/azure/foundry/agents/how-to/tools/toolbox)
@@ -268,5 +285,8 @@ enabled, keeps the vault name reserved for the retention period.
 - [Hosted agent CI/CD quickstart](https://learn.microsoft.com/azure/foundry/agents/quickstarts/set-up-cicd-hosted-agent)
 - [Publish agents to Microsoft 365 Copilot and Teams](https://learn.microsoft.com/azure/foundry/agents/how-to/publish-copilot)
 - [Publish from a network-isolated project](https://learn.microsoft.com/azure/foundry/agents/how-to/publish-copilot-virtual-network)
+- [Troubleshoot publishing to Microsoft 365 Copilot and Teams](https://learn.microsoft.com/azure/foundry/agents/how-to/troubleshoot-publish-copilot)
+- [Role-based access control for Microsoft Foundry](https://learn.microsoft.com/azure/foundry/concepts/rbac-foundry)
+- [Azure Databricks managed MCP servers](https://learn.microsoft.com/azure/databricks/generative-ai/mcp/managed-mcp)
 - [Foundry sample: network-isolated agent setup with tools behind a VNet](https://github.com/microsoft-foundry/foundry-samples/tree/main/infrastructure/infrastructure-setup-bicep/19-private-network-agent-tools)
 - Related assets: [Agent Production Readiness Guide](../../agentops-and-readiness/agent-production-readiness/README.md), [Enterprise Agent Security and Tool Governance](../../security-and-governance/agent-security-and-governance/README.md), [Microsoft 365 Integration with Azure Custom Engine Agent](../../m365-and-copilot/m365-azure-custom-agent/README.md)

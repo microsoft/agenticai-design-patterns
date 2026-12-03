@@ -27,6 +27,11 @@
 # AcrPush on the registry, and Contributor scoped to the ONE MCP container
 # app (revision rollout). It cannot assign roles or change networking.
 #
+# This workflow packages a customer-managed bot (BOT_APP_ID) from a manifest
+# template. It never calls the Foundry Microsoft 365 publish or package
+# download API: those need a delegated user token, so a named release owner
+# runs them (docs/oauth-passthrough-and-m365-publishing.md).
+#
 # Consumer-repo paths (not part of this asset): mcp/ (Dockerfile),
 # agent/agent.yaml, evals/, appPackage/manifest.template.json + icons, and
 # scripts/{release_agent.py,run_evals.py,security_smoke.py,isolation_check.py}.
