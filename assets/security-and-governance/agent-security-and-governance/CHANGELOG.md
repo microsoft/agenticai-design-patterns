@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 - 2026-12-03
+
+- Gate 1: a Toolbox's `tools/list` fails as a unit when any one source
+  rejects the caller (`HTTP_424` with an inner `403`, observed in preview).
+  Treat each Toolbox as one entitlement unit and scope it to one audience.
+- Gate 2: with OAuth passthrough, source entitlements also apply when tools
+  are listed. Test with a non-admin account from each audience.
+- Release gates: enumerate each deployed Toolbox as one test identity per
+  audience before the staging smoke cases.
+- Link the entitlement-aware tool catalog for per-caller filtering.
+
 ## 0.2.0 - 2026-10-21
 
 - Add Gate 5, the execution boundary, for agents that run generated code.

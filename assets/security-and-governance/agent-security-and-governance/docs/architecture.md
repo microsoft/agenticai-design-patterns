@@ -114,6 +114,21 @@ Behavior that matters for governance:
   refused at the Toolbox with MCP error `-32003`, for example
   `Tool 'bounce_interface' is not permitted by allowed_tools`. The call never
   reaches the source.
+- **Enumeration fails as a unit across sources.** A Toolbox can bundle several
+  sources, for example an MCP server, a data platform's managed MCP endpoint,
+  web search and a code interpreter. `tools/list` contacts each source for the
+  current caller. If any one source rejects the caller, the whole `tools/list`
+  fails and the agent starts with no tools, not just without that source. The
+  runtime reports `HTTP_424` (Failed Dependency) with
+  `CustomerManagedDownstreamError` and an inner status of `403`, which means
+  the downstream source denied the caller, not that the Toolbox is down
+  **(observed in preview; verify against current docs)**. Treat each Toolbox
+  as one entitlement unit. Add a source only if every intended caller of that
+  Toolbox can reach it, and split Toolboxes by audience rather than adding a
+  privileged source to a widely shared one. The Toolbox does not filter
+  `tools/list` per caller. If you need that, put an
+  [entitlement-aware tool catalog](../../../ai-gateway/entitlement-aware-tool-catalog/README.md)
+  in front of the sources.
 - **Change control without redeploying.** The Toolbox has a *default version*.
   Promoting v3 or rolling back to v1 changes the tool surface for the next
   request; the agent image, code and configuration are untouched. This gives a
@@ -163,6 +178,16 @@ the delegated scope (`access_as_user`), and the source receives a token that
 represents **the user**. The user's own roles apply, so the agent can never do
 more than the person asking. Use a separate Toolbox (for example
 `netops-tools-obo`) so the two identity modes stay explicit.
+
+With passthrough, Gate 4 also applies when tools are listed, not only when
+they are called. A user who lacks grants at the source, such as workspace,
+warehouse or catalog permissions on a data platform, fails the Toolbox's
+`tools/list` as described in Gate 1, before any tool runs. Grant source
+entitlements to the same groups that can use the agent. Test with a non-admin
+account from each audience, signed in through its own browser profile, because
+an owner or admin account hides these failures. The
+[secured landing zone](../../../landing-zones-and-infra/secured-foundry-landing-zone/docs/oauth-passthrough-and-m365-publishing.md)
+covers the matching consent, publishing and troubleshooting steps.
 
 > Agent-identity and OAuth passthrough Toolbox connections are in **preview**.
 > Entra Agent ID, app roles and OBO are generally available.

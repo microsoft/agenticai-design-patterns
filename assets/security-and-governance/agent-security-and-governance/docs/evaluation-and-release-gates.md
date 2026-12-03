@@ -104,6 +104,13 @@ agent, using real tokens for dedicated test identities (`reader-test`,
 cases (`S1` to `S5`, `S7`) on a schedule, and run `S6` against a synthetic
 canary record.
 
+Before the cases, call `tools/list` on each deployed Toolbox once as one test
+identity per audience the agent serves. Every call must succeed. One source
+that rejects the caller fails the whole list (see
+[Gate 1](architecture.md#gate-1-tool-catalog-allow-list-foundry-toolbox)), so
+this catches a missing source grant or a privileged source in a shared Toolbox
+before users meet an agent with no tools.
+
 ## Stage 2: Foundry quality evaluators
 
 Quality evaluators measure whether the agent does the right thing with the
