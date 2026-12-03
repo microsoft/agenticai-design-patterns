@@ -175,7 +175,7 @@ queries stay the same. The samples use generic `list_records`, `get_record` and
 |----------|--------|-----|-----------|
 | Where to enforce authorization | In four platform and source gates, never in the prompt or agent code | A fooled model cannot bypass controls it does not execute | More moving parts to configure and test |
 | Agent identity | Entra Agent ID per published agent; OAuth passthrough for assistive calls | Every call is attributable to an accountable principal; no shared secrets | Entra role assignments propagate at the next token (minutes, not seconds) |
-| Tool catalog | Foundry Toolbox versions as the allow-list and change-control lever | Security owns the tool surface; promote and roll back without redeploying | Toolbox is in preview; pin and test versions before promotion |
+| Tool catalog | Foundry Toolbox versions as the allow-list and change-control lever | Security owns the tool surface; promote and roll back without redeploying | Toolbox is in preview; pin and test versions before promotion. One source that rejects the caller fails the whole `tools/list`, so scope each Toolbox to one audience |
 | Approval | Declared on the Toolbox, enforced by the runtime, fail closed for unclassified tools | Policy changes ship as configuration; humans gate disruptive actions | Approval only binds clients that honor it; Gate 4 still required |
 | Data entitlements | Enforced by the source from `roles` / `scp` claims, deny by default | Data rules live where the data lives and apply to every client | Each source must validate tokens and map roles |
 | Evidence | Platform traces plus a uniform source audit schema | Answers "who saw what and why" without trusting agent logs | Extra Log Analytics ingestion cost |
