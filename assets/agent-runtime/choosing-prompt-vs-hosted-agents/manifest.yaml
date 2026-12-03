@@ -8,10 +8,11 @@ summary: >-
   containerized Agent Framework, LangGraph, or custom code run by Foundry), or
   a mixed design, per scenario. Covers control, tools and protocols, state,
   identity, network isolation, observability, operations, and migration, with
-  a runnable rubric-based runtime selector.
+  guidance on prompt agents with the Copilot harness and a runnable
+  rubric-based runtime selector.
 kind: design-pattern
 maturity: preview
-version: 0.1.0
+version: 0.2.0
 tags:
   - foundry-agent-service
   - prompt-agents
@@ -24,6 +25,8 @@ tags:
   - session-pools
   - entra-agent-id
   - observability
+  - copilot-harness
+  - toolbox
 azure_services:
   - Microsoft Foundry
   - Azure Container Registry
@@ -35,7 +38,7 @@ azure_services:
   - Azure API Management
 owners:
   - "@james-tn"
-last_reviewed: "2026-10-20"
+last_reviewed: "2026-12-03"
 related:
   - production-hosted-agents-on-foundry
   - code-execution-sandbox-session-pools

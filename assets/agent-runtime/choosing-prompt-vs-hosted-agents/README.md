@@ -1,20 +1,22 @@
 # Choosing Prompt Agents vs Hosted Agents in Microsoft Foundry
 
-> **Maturity:** preview · **Kind:** design-pattern · **Category:** `agent-runtime` · **Version:** 0.1.0
+> **Maturity:** preview · **Kind:** design-pattern · **Category:** `agent-runtime` · **Version:** 0.2.0
 
 Microsoft Foundry Agent Service runs two kinds of agent. A **prompt agent** is declarative: you choose a model, write instructions, and attach platform-managed tools, and Foundry runs the agent loop for you. A **hosted agent** is your own code (Microsoft Agent Framework, LangGraph, Semantic Kernel, or a custom loop) packaged as a container image that Foundry deploys, scales, and runs in isolated per-session sandboxes. Many production systems need both: a **mixed** design that uses a prompt agent as the governed front door and a hosted agent behind a tool boundary, or a hosted orchestrator that calls focused prompt agents.
+
+A prompt agent can also use the **Copilot harness** (preview), a managed runtime chosen when the agent is created. It adds a conversation-scoped workspace, file and shell tools, web research, subagents, and reusable skills, while the agent stays declarative. That moves the escalation line: many needs that used to justify a hosted agent can now stay on a prompt agent that business builders can create and change.
 
 This asset is a decision pattern for platform engineers, solution architects, security reviewers, and agent developers. It explains the forces that separate the runtimes, gives a decision matrix and flowchart, documents the wire contracts and identity boundaries that matter, lists the failure modes and anti-patterns we see in practice, and describes how to migrate in either direction. A stdlib-only [runtime selector](samples/runtime_selector.py) turns the rubric into a repeatable, reviewable recommendation.
 
 > **Core thesis:** *Default to a prompt agent. Escalate to a hosted agent only for control you can name and need. Mix the two per scenario, not once per estate.*
 
-Several capabilities described here, including hosted agents, some tools, memory, and some protocols, are in preview and change frequently. Every statement is qualitative on purpose. Check the current Microsoft Learn documentation before you commit to a design.
+Several capabilities described here, including hosted agents, the Copilot harness, some tools, memory, and some protocols, are in preview and change frequently. Every statement is qualitative on purpose. Check the current Microsoft Learn documentation before you commit to a design.
 
 ## Architecture and implementation map
 
 | Layer / concern | Deep-dive documentation | Executable reference |
 |---|---|---|
-| **Forces, decision matrix, runtimes, and wire contracts** | [`docs/architecture.md`](docs/architecture.md) · [ADR 0001](docs/decisions/0001-default-to-prompt-agents-escalate-to-hosted.md) | [`samples/runtime_selector.py`](samples/runtime_selector.py): rubric-based selector with an offline `--self-test` |
+| **Forces, decision matrix, runtimes, and wire contracts** | [`docs/architecture.md`](docs/architecture.md) · [ADR 0001](docs/decisions/0001-default-to-prompt-agents-escalate-to-hosted.md) · [ADR 0002](docs/decisions/0002-try-the-copilot-harness-before-hosting.md) | [`samples/runtime_selector.py`](samples/runtime_selector.py): rubric-based selector with an offline `--self-test` |
 | **Identities, RBAC, secrets, network, and policy** | [`docs/authentication-and-governance.md`](docs/authentication-and-governance.md) | Identity and egress checklists, plus negative tests to prove isolation |
 | **Evaluation, release gates, and troubleshooting** | [`docs/evaluation-and-troubleshooting.md`](docs/evaluation-and-troubleshooting.md) | [`samples/README.md`](samples/README.md): how to run the selector and feed it your own workload profiles |
 
@@ -37,6 +39,8 @@ The decision criteria are domain-agnostic. What changes per domain is the worklo
 - You are about to build an agent on Microsoft Foundry and need to decide, and defend, which runtime it should run on.
 - A team proposes a hosted agent (or a container platform of its own) and you need to check that the control it buys is actually required.
 - A prompt agent is struggling: steps get skipped, a required library cannot run, or a protocol is not supported. You need to know whether to escalate, and how.
+- A prompt agent needs working files, scripts, web research, or parallel subtasks, and you need to decide between the Copilot harness and a hosted agent.
+- Business builders, not only developers, will create and revise agents from shared skills and a shared Toolbox, and you need a runtime they can own.
 - You are designing a front door for Microsoft 365, Teams, or a web app and need to decide where orchestration, identity, and network enforcement should live.
 - You are writing platform guidance for many teams and want one rubric that architects, security reviewers, and developers can apply consistently.
 
@@ -90,7 +94,7 @@ See [docs/architecture.md](docs/architecture.md) for the forces, sequence diagra
 
 ```mermaid
 flowchart TD
-    A{Can model + instructions +<br/>platform tools do the job?} -->|Yes| P[Prompt agent]
+    A{Can model + instructions +<br/>platform tools do the job?} -->|Yes| P[Prompt agent<br/>add the Copilot harness for<br/>skills, files, and subagents]
     A -->|No| B{Is the missing piece a single<br/>capability you can expose as a tool?}
     B -->|Yes| PT[Prompt agent + tool<br/>OpenAPI, MCP, Function, or session pool]
     B -->|No: you must own the loop,<br/>dependencies, protocol, or state| C{Must a governed front door<br/>stay platform-enforced?}
@@ -110,6 +114,7 @@ flowchart TD
 | **Observability** | Platform spans you cannot extend inside the loop | Platform spans plus your own OpenTelemetry spans and metrics | Both, joined by trace context |
 | **Operational footprint** | Definition and connections only | Image, registry, CI/CD, sizing, dependency patching, egress control | Sum of both, plus the contract between them |
 | **Failure / blast radius** | Bounded by tools and connections | Whatever the agent identity and network can reach | Front door limits what reaches the hosted capability |
+| **Who can build and change it** | Business builders, with shared skills and a Toolbox; the Copilot harness adds files, scripts, and subagents | Developers, through a code and image pipeline | Builders own the front door; developers own the hosted capability |
 
 ## Key design decisions
 
@@ -117,13 +122,14 @@ flowchart TD
 |---|---|---|---|
 | Default runtime | Prompt agent | Least code, least operations, platform-enforced tool and credential handling | Less control; some orchestration styles do not fit |
 | Escalation trigger | A named, required control (loop, library, protocol, state, telemetry) | Prevents hosting code that only wraps a prompt | Requires a short written justification per agent |
+| Files, scripts, or parallel subtasks | Try a prompt agent with the Copilot harness before hosting | Keeps the agent declarative and editable by builders, with procedures packaged as reusable skills | Preview; chosen at creation, agent endpoint only, no bring-your-own model or Foundry Memory |
 | Granularity | Decide per scenario | Different scenarios in one product have different needs | More than one runtime to operate |
 | Untrusted code | Never in-process; use a session pool | In-process code shares the agent identity, network, and environment | Extra hop and another resource to run |
 | User identity | Server-side context store or token broker, not headers or prompts | Headers, baggage, and metadata are correlation hints, not authorization | More plumbing |
 | Hosted protocol | Responses unless you need arbitrary payloads, real-time, or agent-to-agent | Clients and evaluations stay portable between runtimes | Invocations requires you to own session handling |
 | Release | Immutable versions, evaluation gate, smoke turn in CI | Neither runtime validates every setting at creation time | Slower but safer releases |
 
-Significant decisions are recorded in [ADR 0001: Default to prompt agents, escalate to hosted](docs/decisions/0001-default-to-prompt-agents-escalate-to-hosted.md).
+Significant decisions are recorded in [ADR 0001: Default to prompt agents, escalate to hosted](docs/decisions/0001-default-to-prompt-agents-escalate-to-hosted.md) and [ADR 0002: Try a prompt agent with the Copilot harness before hosting multi-step work](docs/decisions/0002-try-the-copilot-harness-before-hosting.md).
 
 ## Getting started
 
@@ -165,13 +171,15 @@ Significant decisions are recorded in [ADR 0001: Default to prompt agents, escal
 - **Keep credentials out of prompts, images, and environment variables.** Use managed identity first, OAuth on-behalf-of second, and keys stored in Foundry connections or Azure Key Vault last.
 - **Do not run untrusted code in a hosted agent's process.** That code inherits the agent identity, network, and environment. Use a session pool with egress disabled.
 - **Restrict hosted-agent egress at the network.** Account-level private access controls inbound traffic. Outbound traffic from your code is governed by the subnet, route tables, and firewall you attach.
+- **Govern Copilot harness egress.** The harness shell can reach the network from its sandbox. Use the Network control in a guardrail policy attached to the agent, in audit mode before enforcement, and treat skills as reviewed code.
 - **Keep model calls governed.** A hosted agent can point its model client anywhere. Route model traffic through Foundry deployments or your approved gateway so guardrails, quotas, and logging apply.
 - **Treat traces as sensitive.** Platform spans can include prompt and completion content. Apply retention, access control, and content-recording settings accordingly.
 - **Accountable ownership.** Each agent needs a business owner, a technical owner, and an Entra agent identity sponsor, whichever runtime it uses.
 
 ## Limitations
 
-- Hosted agents, the Toolbox, memory, some tools, and some protocols are in preview. Capabilities, regions, endpoint shapes, and limits change. Verify against current documentation before relying on any of them.
+- Hosted agents, the Copilot harness, the Toolbox, memory, some tools, and some protocols are in preview. Capabilities, regions, endpoint shapes, and limits change. Verify against current documentation before relying on any of them.
+- The runtime selector does not yet recommend the Copilot harness. Apply [architecture section 7.1](docs/architecture.md#71-prompt-agents-with-the-copilot-harness) by hand when it recommends `prompt`.
 - Wire contracts in this asset are illustrative. Field names, header forwarding behavior, and API versions are not stable contracts; several behaviors described were observed during preview testing rather than documented.
 - The runtime selector encodes a rubric, not product truth. It cannot see your compliance obligations, team skills, or regional constraints. Treat its output as an input to an architecture review.
 - This asset intentionally contains no latency, throughput, or cost figures. Measure in your own environment with your own workload.
@@ -182,9 +190,11 @@ Significant decisions are recorded in [ADR 0001: Default to prompt agents, escal
 - [Authentication and governance](docs/authentication-and-governance.md)
 - [Evaluation, release gates, and troubleshooting](docs/evaluation-and-troubleshooting.md)
 - [ADR 0001: Default to prompt agents, escalate to hosted](docs/decisions/0001-default-to-prompt-agents-escalate-to-hosted.md)
+- [ADR 0002: Try a prompt agent with the Copilot harness before hosting multi-step work](docs/decisions/0002-try-the-copilot-harness-before-hosting.md)
 - [Samples guide](samples/README.md)
 - [What is Microsoft Foundry Agent Service?](https://learn.microsoft.com/azure/foundry/agents/overview)
 - [Hosted agents in Foundry Agent Service](https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents)
+- [Use the Copilot harness with prompt agents](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness)
 - [Agent development lifecycle in Microsoft Foundry](https://learn.microsoft.com/azure/foundry/agents/concepts/development-lifecycle)
 - [Microsoft Agent Framework](https://learn.microsoft.com/agent-framework/)
 - [Azure Container Apps dynamic sessions](https://learn.microsoft.com/azure/container-apps/sessions)

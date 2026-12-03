@@ -2,7 +2,7 @@
 
 This document is the deep dive behind the [asset README](../README.md). It explains the forces that separate the two Foundry agent runtimes, gives a decision matrix and flowchart, shows how a turn flows through each runtime, documents the wire contracts and identity boundaries that matter, and lists the failure modes, anti-patterns, migration paths, and production checks we recommend.
 
-> Hosted agents, the Toolbox, memory, the bring-your-own model gateway, and several tools and protocols are in preview. Endpoint shapes, field names, and header behavior change. Everything here is qualitative and illustrative. Check current Microsoft Learn documentation before you depend on a detail.
+> Hosted agents, the Copilot harness for prompt agents, the Toolbox, memory, the bring-your-own model gateway, and several tools and protocols are in preview. Endpoint shapes, field names, and header behavior change. Everything here is qualitative and illustrative. Check current Microsoft Learn documentation before you depend on a detail.
 
 ## Contents
 
@@ -42,12 +42,14 @@ The pattern in this asset is simple: **default to a prompt agent, escalate to a 
 | Term | Meaning in this asset |
 |---|---|
 | **Prompt agent** | A declarative Foundry agent: a model deployment, instructions, and a list of tools. Foundry runs the agent loop, stores the conversation, executes platform tools, and injects connection credentials. |
+| **Copilot harness** | An optional managed runtime for a prompt agent, selected when the agent is created. The agent stays a declarative prompt agent with no code to deploy. Foundry runs the harness, which adds built-in file read, file write, shell, web, and subagent tools in a conversation-scoped workspace, plus skills. Preview. See [section 7.1](#71-prompt-agents-with-the-copilot-harness). |
+| **Skill** | A versioned project resource that packages reusable instructions, scripts, and assets. A prompt agent with the Copilot harness references skills directly or discovers them through an attached Toolbox. Each agent version pins an immutable skill version. |
 | **Hosted agent** | Your own agent code (Agent Framework, LangGraph, Semantic Kernel, or a custom loop) packaged as a container image or code bundle. Foundry deploys it, gives it an endpoint and an Entra agent identity, and runs it in isolated per-session sandboxes. Preview. |
 | **Mixed design** | A scenario that uses both runtimes: a prompt agent calling a hosted agent through a tool boundary, or a hosted orchestrator calling prompt agents. |
 | **Agent loop** | The plan, call tool, observe, respond cycle. In a prompt agent Foundry owns it. In a hosted agent your code owns it. |
 | **Platform tools** | Tools Foundry executes on the agent's behalf, such as Code Interpreter, File Search, Azure AI Search, web grounding, OpenAPI, MCP, and agent-to-agent tools. The catalog changes; check current docs. |
 | **Function tools** | Tools the model asks the *caller* to run. The caller executes them in its own process and returns the output. Foundry never runs function tool code. |
-| **Toolbox** | A preview Foundry capability that exposes a curated set of tools and connections, including per-user OAuth, to agents. Hosted agents consume it through Agent Framework integrations. |
+| **Toolbox** | A preview Foundry capability that exposes a curated set of tools and connections, including per-user OAuth, to agents. Prompt agents attach a Toolbox in their definition; hosted agents consume it through Agent Framework integrations. One Toolbox can serve many agents. |
 | **Conversation** | A durable, server-side record of turns that a caller references to continue a dialog. |
 | **Session (hosted)** | An isolated sandbox that runs your container for one conversation context. It has persistent working storage, scales to zero when idle, and resumes on the next request. |
 | **Session pool** | Azure Container Apps dynamic sessions: an isolated, disposable sandbox for running untrusted or model-generated code, separate from either agent runtime. |
@@ -62,10 +64,11 @@ Each force below pushes the decision toward one runtime. Most agents feel severa
 | **Control over orchestration** | Hosted | If steps must run in a fixed order, with explicit branching, retries, compensation, or human approval at specific points, code is the right place to express it. A model-driven loop decides its own order. |
 | **Custom dependencies** | Hosted | Proprietary scoring libraries, native binaries, licensed SDKs, or a specific framework version can only run in your own process. |
 | **Tool and protocol needs** | Prompt, unless the protocol is custom | Platform tools, OpenAPI, MCP, and agent-to-agent tools cover most integration needs with managed credentials. Arbitrary JSON payloads, webhooks, or real-time streams push toward the hosted Invocations protocol. |
-| **State and session model** | Prompt for conversational state, hosted for custom state | Prompt agents store conversations for you. If you need working files across turns, a custom state machine, or a specific store with its own retention, you need code. |
+| **State and session model** | Prompt for conversational state, hosted for custom state | Prompt agents store conversations for you, and the Copilot harness adds a conversation-scoped workspace for working files. If you need a custom state machine, working state that outlives the conversation, or a specific store with its own retention, you need code. |
 | **Identity model** | Depends on who must be authorized | Prompt agents authenticate tools with connection credentials, managed identity, or per-user OAuth on MCP. Hosted agents call with their own Entra agent identity and need explicit RBAC; per-user delegation needs Toolbox or channel on-behalf-of support. |
 | **Network isolation** | Either, with different work | Both run inside a private project. For hosted agents, *your code's* outbound traffic is your responsibility to restrict. For prompt agents, the platform makes tool calls and you restrict what those tools can reach. |
 | **Observability** | Hosted if you need custom spans or dimensions | Prompt agents emit platform spans you cannot extend inside the loop. Hosted agents emit platform spans plus your own OpenTelemetry spans, metrics, and attributes. |
+| **Who builds and changes the agent** | Prompt, with the Copilot harness for multi-step work | If business builders or analysts create and revise the agent themselves, a definition built from shared skills and a shared Toolbox lets them change it in the portal and ship a new version without a code pipeline. Every change to a hosted agent needs a developer. |
 | **Cost and operations burden** | Prompt | A prompt agent is a definition and some connections. A hosted agent adds an image, a registry, CI/CD, sizing, patching, egress control, and on-call ownership. |
 | **Versioning and deployment** | Prompt for speed, hosted for full artifact control | Both use immutable versions. A hosted version is a build artifact with its own supply chain. |
 | **Warmth and first-turn experience** | Prompt | Prompt agents have no customer-visible container layer. Hosted sessions scale to zero and must be provisioned or resumed, so a first turn can be noticeably slower. Session reuse matters. |
@@ -146,7 +149,7 @@ The README shows a compact flowchart. This one adds the checks that most often c
 flowchart TD
     S[New agent scenario] --> Q1{Do model + instructions +<br/>platform tools cover the job?}
     Q1 -->|Yes| Q1a{Must steps run in a fixed<br/>order with no skipping?}
-    Q1a -->|No| P[Prompt agent]
+    Q1a -->|No| P[Prompt agent<br/>add the Copilot harness for<br/>skills, files, and subagents]
     Q1a -->|Yes, a few steps| PW[Prompt agent calling a<br/>deterministic tool or workflow]
     Q1a -->|Yes, the whole job| Q3
     Q1 -->|No| Q2{Is the gap one capability<br/>that can sit behind a tool?}
@@ -162,6 +165,8 @@ flowchart TD
     Q6 -->|No| R[Revisit: narrow the scope,<br/>or build platform support first]
 ```
 
+If the job is multi-step analysis that needs working files, scripts, web research, or parallel subtasks, but not a fixed step order, try a prompt agent with the Copilot harness before you answer "Yes" at the own-loop question. See [section 7.1](#71-prompt-agents-with-the-copilot-harness).
+
 ## 7. Decision matrix
 
 Use this matrix in architecture reviews. A "Strong" fit means the runtime handles the criterion natively. "Possible" means it works with extra design. "Weak" means you are fighting the runtime.
@@ -170,6 +175,7 @@ Use this matrix in architecture reviews. A "Strong" fit means the runtime handle
 |---|---|---|---|
 | Grounded Q&A over approved content | Strong | Possible, but over-built | Strong at the front door |
 | Light multi-turn tool use | Strong | Strong | Strong |
+| Multi-step analysis with working files, scripts, and parallel subtasks | Strong with the Copilot harness (preview); Weak without it | Strong | Strong |
 | Deterministic multi-step workflow | Weak | Strong | Strong (hosted step behind the tool) |
 | Proprietary or native libraries in the loop | Weak (only behind a tool) | Strong | Strong |
 | Custom framework (Agent Framework, LangGraph) | Not applicable | Strong | Strong |
@@ -178,17 +184,62 @@ Use this matrix in architecture reviews. A "Strong" fit means the runtime handle
 | Managed connection credentials | Strong | Strong (through Toolbox) | Strong |
 | Per-user delegated access to downstream APIs | Possible (MCP or Toolbox OAuth) | Possible (Toolbox or channel on-behalf-of) | Possible; design carefully |
 | Custom durable state | Weak | Strong | Strong |
-| Working files across turns | Possible (Code Interpreter files) | Strong (session storage) | Strong |
+| Working files across turns | Possible (Code Interpreter files, or the Copilot harness workspace within one conversation) | Strong (session storage) | Strong |
 | Custom spans, metrics, and dimensions | Weak | Strong | Strong for the hosted part |
 | Enforced model gateway | Strong | Possible (requires policy and egress control) | Strong at the front door |
 | First-turn responsiveness | Strong | Possible (session reuse, sizing) | Depends on whether the hosted hop is on the hot path |
 | Operational footprint | Smallest | Largest | Sum of both |
+| Business builders create and revise the agent without code | Strong (shared skills and Toolbox) | Weak | Strong for the front door |
 | Supply-chain control over code | Not applicable | Strong (your image, your pipeline) | Strong for the hosted part |
 | Blast radius if compromised | Bounded by tools and connections | Whatever the identity and network allow | Front door constrains it |
 | Evaluation portability | Strong | Strong if it speaks Responses | Strong |
 | Running untrusted code | Use a session pool | Use a session pool | Use a session pool |
 
 **Reading the matrix.** Count the rows where your scenario has a hard requirement. If every hard requirement is "Strong" for prompt, stop there. If one or two hard requirements are "Weak" for prompt and can be isolated behind a tool, choose mixed. If the loop itself must be code, choose hosted. The [runtime selector](../samples/runtime_selector.py) encodes this reasoning as a weighted rubric.
+
+### 7.1 Prompt agents with the Copilot harness
+
+The Copilot harness (preview) is an optional managed runtime for prompt agents. The agent stays a prompt agent: a definition with a model, instructions, and tools, invoked through the Responses API, with no image or code to deploy. Foundry runs the harness. It adds built-in file read, file write, shell, web, and subagent tools in a conversation-scoped workspace, plus versioned skills that the agent references directly or discovers through an attached Toolbox.
+
+The harness moves the escalation line. Work that used to push a team toward a hosted agent only because it needed working files, scripts, open-ended web research, or parallel subtasks can now stay declarative. It does not remove the named controls in [ADR 0001](decisions/0001-default-to-prompt-agents-escalate-to-hosted.md). Instructions and skills guide the model but do not enforce a step order, and a custom protocol, custom durable state, custom spans, or dependencies you must control still need code. [ADR 0002](decisions/0002-try-the-copilot-harness-before-hosting.md) records the resulting rule.
+
+| Choose a prompt agent with the Copilot harness when | Choose a hosted agent when |
+|---|---|
+| The job is multi-step analysis or document work, and the model can decide the order of steps | Steps must run in a fixed order, with compensation or approval checkpoints |
+| Reusable procedures can be written as skills (instructions, scripts, and assets) and shared across agents | Dependencies need pinned versions, licensing control, native binaries, or resource sizing you choose |
+| Business builders create and revise the agent from shared skills and a shared Toolbox | Every change goes through a developer and a code pipeline anyway |
+| Parallel subtasks help, and their coordination does not need step-by-step audit | You need custom spans, metrics, or attributes for each step |
+| Teams and Microsoft 365 users get answers through managed publishing | The channel needs card actions, conversation events, or streaming handled by your own code (native Activity) |
+
+**Constraints to design for** (preview; verify against current documentation):
+
+- The harness is selected when the agent is created and cannot be switched on an existing agent. Moving to it means a new agent and moving callers; see [section 18.4](#184-prompt-agent-to-the-copilot-harness).
+- Invoke the **agent endpoint**. Project-level Responses requests are not supported, even with an agent reference. Every request needs a `conversation`. `previous_response_id` and `store: false` are not supported, and harness-managed settings such as `temperature` or `max_output_tokens` return an error instead of being ignored.
+- The model must be a Foundry deployment that supports reasoning and tool calling. Bring-your-own model and AI gateway connections are not supported, and neither is Foundry Memory. Region support is narrower than for prompt agents generally.
+- The workspace belongs to one conversation, and the sandbox behind it is service-managed. Save outputs that matter to Foundry Files or a system of record.
+- The agent's own identity needs the Foundry User role at project scope to call a Toolbox or return files. Assign it after the agent exists, allow time for propagation, and do not grant it to the project managed identity instead.
+- Shell is the broadest built-in tool. Disabling the other built-ins while shell stays on is not a security boundary. Govern direct outbound traffic from the harness with a Network control in a guardrail (RAI) policy: start in audit mode, then enforce. Declared tools such as Code Interpreter and web search keep their own network boundaries.
+- Approval for built-in harness tools is service-managed. `require_approval` applies to the tools you configure, such as MCP servers and Toolboxes.
+- Treat skills as code. Review and version them before attaching them to an agent, and keep credentials out of skill instructions, scripts, and assets.
+
+**Builder self-service.** The harness makes a prompt agent a reasonable target for business builders, not only developers. Keep three layers with different owners and review paths:
+
+| Layer | How often it changes | Typical owner | Review |
+|---|---|---|---|
+| Agent definition: instructions, model, attached skills and Toolboxes | Often | Business builders | Evaluation gate on each new version |
+| Skills: versioned instructions, scripts, and assets | Often; reused across agents | Business builders, reviewed like code | Code review and evaluation; each agent version pins an immutable skill version |
+| Toolbox and connections | Rarely | Platform team, or builders with delegated connection rights | Security review, with source entitlements granted per audience |
+
+The project roles that let builders create connections and Toolboxes are covered in the [Secured Foundry Landing Zone](../../../landing-zones-and-infra/secured-foundry-landing-zone/README.md). Toolbox entitlement per audience is covered in [Agent Security and Governance](../../../security-and-governance/agent-security-and-governance/README.md).
+
+**Teams and Microsoft 365 practicalities** (observed in preview; verify against current documentation):
+
+- Managed publishing translates Activity to Responses. Microsoft documents that this path does not support streaming replies or citations, and that channel traffic does not use Private Link. Instruct the agent to cite sources inline in its text.
+- There is no built-in progress indicator during tool steps. In preview testing, an instruction to write one short status line before the first tool call, and to always continue after it, improved the experience. Without the "always continue" clause, the model occasionally ended its turn after the status line.
+- Charts and files created by Code Interpreter or the harness arrive as attachments. Instruct the agent not to put image links or file paths in its reply, or users see a broken image.
+- Each tool approval becomes a separate card. Set read-only tools to not require approval, and keep approval for tools that send, post, or change records.
+- File uploads and image generation work in Teams but not in Microsoft 365 Copilot.
+- If the channel needs card actions, conversation events, or streaming that your code controls, that is a named control for a hosted agent with the native Activity protocol. See [section 10](#10-hosted-protocol-selection).
 
 ## 8. Runtime sequences
 
@@ -412,7 +463,7 @@ A project can reference models behind your own gateway (for example, API Managem
 |---|---|---|---|
 | **Responses** | Default for conversational agents | The loop and tools | Portable with prompt agents, evaluation tooling, and OpenAI-compatible clients |
 | **Invocations** | Webhooks, event processing, custom JSON contracts, long-running tasks | Payload schema, session contract, idempotency | A real-time variant exists in preview; check docs |
-| **Activity** | Microsoft 365 and Teams channels | Channel-specific behavior | The platform can bridge channel activity to your agent when you publish; check how your framework integrates |
+| **Activity** | Microsoft 365 and Teams channels that need native handling: card actions, conversation events, or streaming replies | Channel-specific behavior | The platform can bridge channel activity to your agent when you publish; check how your framework integrates. A prompt agent published through managed publishing does not need this protocol |
 | **A2A** | Other agents call this agent as a peer | Agent card, task semantics | Useful when the hosted agent is a capability shared across teams |
 
 Expose the fewest protocols you need. Each protocol is another contract to test, secure, and version.
@@ -422,9 +473,9 @@ Expose the fewest protocols you need. Each protocol is another contract to test,
 | State | Prompt agent | Hosted agent | Guidance |
 |---|---|---|---|
 | Conversation history | Platform conversation store; Standard Agent Setup can place it in your own Cosmos DB, Storage, and AI Search | Platform conversation for Responses; your own store for Invocations | Keep one source of truth per scenario |
-| Working files | Code Interpreter and File Search files | Session working storage persists across idle and resume | Session storage is not a system of record |
+| Working files | Code Interpreter and File Search files; with the Copilot harness, a workspace scoped to the conversation | Session working storage persists across idle and resume | Neither is a system of record; save outputs that matter to Foundry Files or a durable store |
 | Durable business state | In systems behind tools | In your own store, accessed with the agent identity | Use Cosmos DB or a system of record with explicit RBAC |
-| Long-term memory | Memory capability (preview) | Memory (preview) or your own store | Check network support before using preview memory in an isolated project |
+| Long-term memory | Memory capability (preview); not supported with the Copilot harness | Memory (preview) or your own store | Check network support before using preview memory in an isolated project |
 | User context | Server-side, keyed by conversation | Server-side, keyed by conversation or session | Never pass user tokens through prompts, tool parameters, or headers |
 
 In a mixed design, decide which layer owns which state. The usual split is: the front door owns the conversation, the hosted capability owns its working state, and both write durable state only to systems of record.
@@ -449,6 +500,7 @@ Details, RBAC tables, and negative tests are in [authentication-and-governance.m
 |---|---|---|---|
 | Prompt agent loop | Foundry service | Project private endpoint and public network access setting | Platform; restrict what tool endpoints accept |
 | Platform tools | Foundry service | Not applicable | Target endpoints must be reachable from the platform; use private connectivity options where supported |
+| Copilot harness execution environment | Foundry-managed sandbox per conversation | Not applicable | Network control in a guardrail (RAI) policy attached to the agent (preview); declared tools keep their own boundaries |
 | Function tools | Caller's process | Caller's ingress | Caller's network |
 | Hosted agent code | Per-session sandbox, optionally injected into your subnet | Project private endpoint | **Yours**: network security groups, route tables, and firewall on the delegated subnet |
 | Session pool | Azure Container Apps | Pool endpoint with identity-based access | Disable egress for untrusted code |
@@ -523,6 +575,12 @@ Two common surprises: private access on the account controls inbound traffic onl
 | Managed identity token errors through the firewall | Either | TLS inspection on the agent path | Exclude agent and identity traffic from TLS inspection |
 | Preview memory unreachable | Either, in an isolated project | Preview feature without network integration | Use your own store until the feature supports your network design |
 | Steps skipped or reordered | Prompt | Deterministic workflow expressed as instructions | Move the workflow into a tool or a hosted agent |
+| `400` on every request | Prompt with the Copilot harness | Request sent to the project-level Responses endpoint, or it uses `previous_response_id`, `store: false`, or a harness-managed setting | Call the agent endpoint with a `conversation`; remove unsupported fields |
+| `403` when the agent calls a Toolbox or returns a file | Prompt with the Copilot harness | The agent's identity lacks Foundry User at project scope | Assign the role to the agent identity after creation, then wait for propagation |
+| Files from an earlier conversation are gone | Prompt with the Copilot harness | The workspace belongs to one conversation | Save outputs to Foundry Files or a system of record |
+| Request returns `200 OK`, but no answer arrives | Prompt with the Copilot harness | Model deployment throttled after the request was accepted | Check the final response status; back off with jitter; review deployment capacity |
+| Teams reply stops after a status line | Prompt, published to Teams | Instructions let the model end its turn after the status line | Add "a status line never ends your turn" to the instructions |
+| Broken image icon above a chart in Teams | Prompt, published to Teams | Reply text links to an image that arrives as an attachment | Instruct the agent not to include image links or file paths |
 
 ## 17. Anti-patterns
 
@@ -536,6 +594,8 @@ Two common surprises: private access on the account controls inbound traffic onl
 8. **Treating "active" as warm, or never reusing sessions.** Each unpinned request starts a new session and pays its cost.
 9. **Duplicate orchestration in a mixed design.** If the front door and the hosted agent both plan, they disagree. Let one layer plan and the other execute.
 10. **Secrets in images or environment variables.** Use managed identity, Foundry connections, or Key Vault.
+11. **Hosting an agent only for files, scripts, or parallel subtasks.** If the loop does not need to be code, try a prompt agent with the Copilot harness first. It provides a workspace, shell, and subagents without an image to maintain.
+12. **Copying the same procedure into every agent's instructions.** Package it once as a skill and attach the skill, or a Toolbox that carries it, to each agent that needs it. A fix then ships as a new skill version instead of many prompt edits.
 
 ## 18. Migration paths
 
@@ -560,6 +620,15 @@ Two common surprises: private access on the account controls inbound traffic onl
 - **From prompt:** keep the prompt agent as the front door and move the failing step into a hosted capability exposed as a tool.
 - **From hosted:** extract the user-facing conversation into a prompt agent with guardrails, and keep the hosted agent as a capability that returns structured results.
 
+### 18.4 Prompt agent to the Copilot harness
+
+1. Create a new prompt agent with the Copilot harness. An existing agent's harness cannot be changed.
+2. Move long procedures from the instructions into skills, and keep the agent instructions short.
+3. Attach the same Toolbox and tools, then grant the new agent's identity Foundry User at project scope.
+4. Update callers to use the agent endpoint and to send a `conversation` on every request.
+5. Run the [parity evaluation](evaluation-and-troubleshooting.md#4-parity-evaluation-for-migration) against the previous agent's dataset.
+6. Publish channel apps for the new agent, move users, and retire the previous agent when the new one is stable.
+
 Record each migration as an ADR, following [ADR 0001](decisions/0001-default-to-prompt-agents-escalate-to-hosted.md).
 
 ## 19. Production checklist
@@ -574,6 +643,7 @@ Record each migration as an ADR, following [ADR 0001](decisions/0001-default-to-
 - [ ] Callers pin conversations or sessions on every follow-up.
 - [ ] Trace context propagates across every boundary, and trace content recording is configured.
 - [ ] A CI smoke turn runs after every new version.
+- [ ] Prompt agents with the Copilot harness call the agent endpoint, their identity has Foundry User at project scope, skills are reviewed and versioned like code, durable outputs are saved outside the workspace, and a Network control governs harness egress.
 - [ ] Evaluation gates cover quality, safety, and the negative tests in [evaluation-and-troubleshooting.md](evaluation-and-troubleshooting.md).
 - [ ] Rollback is defined: previous version, or fallback prompt agent.
 - [ ] Owners are named: business owner, technical owner, and agent identity sponsor.
@@ -585,6 +655,10 @@ Hand off to [Production Hosted Agents on Foundry](../../production-hosted-agents
 
 - [What is Microsoft Foundry Agent Service?](https://learn.microsoft.com/azure/foundry/agents/overview)
 - [Hosted agents in Foundry Agent Service](https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents)
+- [Use the Copilot harness with prompt agents](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness)
+- [Foundry Agent Service limits, quotas, and regions (Copilot harness section)](https://learn.microsoft.com/azure/foundry/agents/concepts/limits-quotas-regions)
+- [Publish agents to Microsoft Copilot and Microsoft Teams from a private project (limitations)](https://learn.microsoft.com/azure/foundry/agents/how-to/publish-copilot-virtual-network)
+- [Native Activity adapter for hosted agents](https://learn.microsoft.com/azure/foundry/agents/concepts/native-activity-adapter)
 - [Agent development lifecycle in Microsoft Foundry](https://learn.microsoft.com/azure/foundry/agents/concepts/development-lifecycle)
 - [Microsoft Agent Framework](https://learn.microsoft.com/agent-framework/)
 - [Azure Container Apps dynamic sessions](https://learn.microsoft.com/azure/container-apps/sessions)

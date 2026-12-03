@@ -131,6 +131,9 @@ The [runtime selector](../samples/runtime_selector.py) has a `--self-test` that 
 | Unexpected outbound destinations | Hosted | Egress not restricted, or model client pointed elsewhere | Firewall and flow logs | Restrict egress; enforce approved model endpoints |
 | Preview memory or tool fails in isolated project | Either | Feature does not yet support private networking | Feature documentation | Use your own store or tool until supported |
 | Steps skipped or reordered | Prompt | Deterministic workflow expressed in instructions | Evaluation of step completeness | Move the workflow into a tool or hosted code |
+| `400` on every request | Prompt with the Copilot harness | Project-level Responses endpoint, or `previous_response_id`, `store: false`, or a harness-managed setting in the request | Compare the request URL and body with the harness limits | Call the agent endpoint with a `conversation`; remove unsupported fields |
+| `403` when the agent calls a Toolbox or returns a file | Prompt with the Copilot harness | Agent identity lacks Foundry User at project scope | Role assignments for the agent's identity, not the project managed identity | Assign the role after the agent exists; wait for propagation |
+| `200 OK`, but the run produced no answer | Prompt with the Copilot harness | Model deployment throttled after the request was accepted | Final response `status` and error details | Back off with jitter; review deployment capacity and other clients sharing it |
 | Front door and hosted agent disagree | Mixed | Both layers plan | Traces show two planning loops | Make the hosted capability return structured results only |
 | Missing business context in traces | Prompt | Platform loop has no custom attributes | Trace view | Add context to caller spans; join on trace ID |
 
@@ -149,5 +152,6 @@ The [runtime selector](../samples/runtime_selector.py) has a `--self-test` that 
 
 - [Agent development lifecycle in Microsoft Foundry](https://learn.microsoft.com/azure/foundry/agents/concepts/development-lifecycle)
 - [Hosted agents in Foundry Agent Service](https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents)
+- [Use the Copilot harness with prompt agents](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness)
 - [Application Insights overview](https://learn.microsoft.com/azure/azure-monitor/app/app-insights-overview)
 - [Agent Production Readiness Guide](../../../agentops-and-readiness/agent-production-readiness/README.md)
